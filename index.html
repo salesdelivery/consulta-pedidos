@@ -118,6 +118,7 @@ button.primary:disabled{background:#9BB6D6;cursor:not-allowed;}
 .lrow .b{font-size:0.7rem;font-weight:700;white-space:nowrap;flex-shrink:0;}
 @media(max-width:560px){.m-sophia{max-width:92%;}.ocard .grid{grid-template-columns:1fr 1fr;}}
 .pill-prod{background:#F0EAF9;color:#6A3BAD;}
+.pill-risk{background:#FDE8E8;color:#B42318;}
 /* ícone de IA ao lado do nome SophIA */
 .ai-ic{display:inline-block;width:0.95em;height:0.95em;vertical-align:-0.08em;margin-right:0.28em;color:#C9B6FF;filter:drop-shadow(0 0 5px rgba(180,155,255,0.6));}
 /* "IA" do nome SophIA em violeta: claro sobre o azul, escuro sobre o branco */
@@ -372,7 +373,7 @@ var C = {
   prazo:"Prazo Contratual", prevEstoque:"Previsão de Estoque",
   prevEntrega:"Data de Entrega", prevInstal:"Data de Instalação",
   z4:"Z4 Date", billing:"Billing Date", pgto:"PGTO",
-  coment:"Comentários S&SD", pareto:"Pareto Nivel 1",
+  coment:"Comentários S&SD", pareto:"Pareto Nivel 1", pareto2:"Pareto Nivel 2",
   empenho:"Data do Empenho", publico:"Público Privado",
   estoque:"Estoque", nf:"NF", nfEmissao:"NF Data Emissão",
   transpStatus:"Status Transporte", entregaReal:"Data Entrega Real",
@@ -435,6 +436,7 @@ function sha256(str){
   });
 }
 function isPublico(v){ var n=norm(v); return n.indexOf("public")!==-1; }
+function tipoNegocio(g){ return isPublico(g.publico) ? "Público" : "Privado"; }
 function isRecognized(row){ return norm(row[C.status]).indexOf("recognized")!==-1; }
 function digitsOf(v){ return String(v===null||v===undefined?"":v).replace(/\D/g,""); }
 
@@ -465,7 +467,7 @@ function groupByOPP(rows){
         z4:it[C.z4], billing:it[C.billing], pgto:it[C.pgto], pareto:it[C.pareto],
         coment:it[C.coment], empenho:it[C.empenho], publico:it[C.publico],
         estoque:it[C.estoque], entregaReal:it[C.entregaReal], transpStatus:it[C.transpStatus],
-        transportadora:it[C.transportadora],
+        transportadora:it[C.transportadora], statusSSD:it[C.statusSSD], pareto2:it[C.pareto2],
         itemCount:0, recogCount:0, materials:[], nfs:[]
       };
       order.push(opp);
@@ -480,6 +482,8 @@ function groupByOPP(rows){
       g.entregaReal = maxDate(g.entregaReal, it[C.entregaReal]);
       if(!g.pgto && it[C.pgto]) g.pgto = it[C.pgto];
       if(!g.pareto && it[C.pareto]) g.pareto = it[C.pareto];
+      if(!g.statusSSD && it[C.statusSSD]) g.statusSSD = it[C.statusSSD];
+      if(!g.pareto2 && it[C.pareto2]) g.pareto2 = it[C.pareto2];
       if(!g.coment && it[C.coment]) g.coment = it[C.coment];
       if(!g.publico && it[C.publico]) g.publico = it[C.publico];
       if(norm(it[C.estoque])==="disponivel") g.estoque = "Disponível";
@@ -541,7 +545,12 @@ function derivedEstoque(g){
 function derivedPgto(g){
   if(isFaturadoGroup(g)) return "Aprovado";
   if(isPublico(g.publico)) return "Aprovado";
-  return g.pgto || "";
+  return (g.pgto && String(g.pgto).trim()) ? g.pgto : "Pendente"; // sem status na base → Pendente
+}
+// Risco de debooking: planejamento (Pareto 1/2 ou Status S&SD) com "Risco Debooking" ou "Limpeza"
+function isRiscoDebooking(g){
+  var t = norm(g.pareto)+" | "+norm(g.pareto2)+" | "+norm(g.statusSSD);
+  return t.indexOf("debooking")!==-1 || t.indexOf("limpeza")!==-1;
 }
 // Planejamento: faturada → Faturado
 function derivedPareto(g){
@@ -552,6 +561,7 @@ function statusInfo(g){
   if(isFaturadoParcial(g)) return {cls:"pill-warn", label:"Faturado Parcial"};
   if(toDate(g.entregaReal)) return {cls:"pill-ok", label:"✓ Entregue"};
   if(isFaturadoTotal(g)) return {cls:"pill-ok", label:"✓ Faturado"};
+  if(isRiscoDebooking(g)) return {cls:"pill-risk", label:"Risco Debooking"};
   var est = derivedEstoque(g);
   if(est==="Disponível") return {cls:"pill-teal", label:"Em Estoque"};
   if(est==="Em produção") return {cls:"pill-prod", label:"Em Produção"};
@@ -642,8 +652,7 @@ function orderCardHtml(g){
   h += '<div class="f"><span class="k">Pagamento</span><span class="'+(pgtoTxt?"v":"v dim")+'" style="'+pgtoColor+'">'+(pgtoTxt?esc(pgtoTxt):"—")+'</span></div>';
   h += fieldHtml("Prazo Contratual", fmtDate(g.prazo));
   h += fieldHtml("Previsão de Entrega", fmtDate(g.prevEntrega));
-  var licTxt = (g.publico!==null&&g.publico!==undefined&&String(g.publico).trim()!=="") ? g.publico : "À confirmar";
-  h += fieldHtml("Licitação", licTxt);
+  h += fieldHtml("Tipo de Negócio", tipoNegocio(g));
   if(isPublico(g.publico)){
     h += fieldHtml("Data do Empenho", fmtDate(g.empenho) || "À confirmar");
   }
@@ -746,7 +755,9 @@ function moreChips(){
   return [
     {label:"Exportar carteira (Excel)", action:intentExport},
     {label:"O que há em estoque?", action:intentEstoque},
-    {label:"Ordens faturadas", action:intentFaturadas}
+    {label:"Ordens faturadas", action:intentFaturadas},
+    {label:"Faturado no mês", action:intentFaturadoMes},
+    {label:"Risco de debooking", action:intentDebooking}
   ].concat(mainChips().slice(0,3));
 }
 
@@ -808,6 +819,7 @@ function intentOPP(q){
   }
   else if(st0.label.indexOf("Entregue")!==-1) resumo = "foi <strong>entregue em "+fmtDate(g0.entregaReal)+"</strong>";
   else if(st0.label.indexOf("Faturado")!==-1) resumo = "já está <strong>faturada</strong>"+(g0.nfs.length?" (NF "+esc(g0.nfs[0].nf)+")":"");
+  else if(st0.label.indexOf("Debooking")!==-1) resumo = "está com <strong>risco de debooking</strong> no planejamento — fale com o time S&amp;SD";
   else if(st0.label.indexOf("Estoque")!==-1) resumo = "o equipamento <strong>já está disponível em estoque</strong>";
   else if(st0.label.indexOf("Produção")!==-1) resumo = "o equipamento está <strong>em produção</strong>";
   else if(st0.label.indexOf("Importação")!==-1) resumo = "o equipamento está <strong>em importação</strong>";
@@ -989,6 +1001,49 @@ function intentFaturadas(){
   ]);
 }
 
+function intentDebooking(){
+  var groups = openGroups().filter(isRiscoDebooking);
+  if(!groups.length){
+    sophia([{t:"msg",html:"Boa notícia: nenhuma ordem da sua carteira está com <strong>risco de debooking</strong> no planejamento."},{t:"chips",list:mainChips()}]);
+    return;
+  }
+  sophia([
+    {t:"msg",html:"Encontrei <strong>"+groups.length+" "+(groups.length===1?"ordem":"ordens")+" com risco de debooking</strong> no planejamento. Vale falar com o time S&amp;SD para tratar:"},
+    {t:"card",html:listRowsHtml(groups, function(g){
+      var mot = (norm(g.pareto)+norm(g.pareto2)+norm(g.statusSSD)).indexOf("limpeza")!==-1 ? "Limpeza" : "Risco Debooking";
+      return '<span style="color:#B42318;">'+mot+'</span>';
+    })},
+    {t:"chips",list:mainChips()}
+  ]);
+}
+
+// Faturado no mês: itens faturados com data de faturamento (ou NF) no mês corrente
+function rowBilledThisMonth(r, now){
+  if(!rowBilled(r)) return false;
+  if(toDate(r[C.billing])) return sameMonth(r[C.billing], now);
+  return sameMonth(r[C.nfEmissao], now);
+}
+function intentFaturadoMes(pediuValor){
+  var now = new Date();
+  var meses = ["janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
+  var mesTxt = meses[now.getMonth()]+"/"+now.getFullYear();
+  var rows = myRows().filter(function(r){ return rowBilledThisMonth(r, now); });
+  if(!rows.length){
+    sophia([{t:"msg",html:"Ainda não há faturamento registrado na sua carteira em <strong>"+mesTxt+"</strong>."},{t:"chips",list:mainChips()}]);
+    return;
+  }
+  var groups = groupByOPP(rows);
+  groups.sort(function(a,b){ return (toDate(b.billing)||0)-(toDate(a.billing)||0); });
+  sophia([
+    {t:"msg",html:"Em <strong>"+mesTxt+"</strong>, sua carteira teve <strong>"+groups.length+" "+(groups.length===1?"ordem faturada":"ordens faturadas")+"</strong>."+(pediuValor===true?" Valores financeiros não ficam disponíveis aqui — para isso, fale com o time S&amp;SD.":"")+" Toque para ver NF e itens:"},
+    {t:"card",html:listRowsHtml(groups.slice(0,15), function(g){
+      var nfTxt = g.nfs.length ? 'NF '+esc(g.nfs[0].nf) : (fmtDate(g.billing)||'Faturado');
+      return '<span style="color:#0F8A5F;">'+nfTxt+'</span>';
+    })},
+    {t:"chips",list:mainChips()}
+  ]);
+}
+
 function intentExport(){
   var rows = myOpenRows();
   if(!rows.length){
@@ -997,15 +1052,15 @@ function intentExport(){
   }
   var cols = [
     {k:C.opp,l:"OPP"},{k:C.customer,l:"Cliente"},{k:C.mat,l:"Material"},{k:C.desc,l:"Descrição"},
-    {k:C.qty,l:"Qtd"},{k:C.pgto,l:"Status Pagamento"},{k:C.estoque,l:"Estoque"},
-    {k:C.prazo,l:"Prazo Contratual",d:1},{k:C.publico,l:"Licitação"},{k:C.empenho,l:"Data do Empenho",d:1},
+    {k:C.qty,l:"Qtd"},{k:C.pgto,l:"Status Pagamento",f:function(r){ return (r[C.pgto]&&String(r[C.pgto]).trim())?r[C.pgto]:"Pendente"; }},{k:C.estoque,l:"Estoque"},
+    {k:C.prazo,l:"Prazo Contratual",d:1},{k:C.publico,l:"Tipo de Negócio",f:function(r){ return isPublico(r[C.publico])?"Público":"Privado"; }},{k:C.empenho,l:"Data do Empenho",d:1},
     {k:C.pareto,l:"Planejamento"},{k:C.coment,l:"Informações Relevantes"},
     {k:C.nf,l:"NF"},{k:C.transpStatus,l:"Status Transporte"},{k:C.entregaReal,l:"Entrega Real",d:1}
   ];
   var aoa = [cols.map(function(c){ return c.l; })];
   rows.forEach(function(r){
     aoa.push(cols.map(function(c){
-      var v = r[c.k];
+      var v = c.f ? c.f(r) : r[c.k];
       if(c.d) v = fmtDate(v) || "";
       return (v!==null&&v!==undefined) ? v : "";
     }));
@@ -1024,7 +1079,7 @@ function intentExport(){
 
 function intentHelp(){
   sophia([
-    {t:"msg",html:"Eu respondo com a base oficial do S&amp;SD, atualizada diariamente. Você pode me perguntar, por exemplo:<br><br>• \"Como está a OPP 6918234?\"<br>• \"O que tenho do Hospital Santa Clara?\"<br>• \"Quais entregas tenho este mês?\"<br>• \"Tem pagamento pendente?\"<br>• \"A OPP 123456 foi faturada?\"<br>• \"Me manda minha carteira em Excel\"<br><br>O que eu não souber, encaminho ao time S&amp;SD Philips."},
+    {t:"msg",html:"Eu respondo com a base oficial do S&amp;SD, atualizada diariamente. Você pode me perguntar, por exemplo:<br><br>• \"Como está a OPP 6918234?\"<br>• \"O que tenho do Hospital Santa Clara?\"<br>• \"Quais entregas tenho este mês?\"<br>• \"Tem pagamento pendente?\"<br>• \"Quais ordens estão em risco de debooking?\"<br>• \"O que foi faturado este mês?\"<br>• \"A OPP 123456 foi faturada?\"<br>• \"Me manda minha carteira em Excel\"<br><br>O que eu não souber, encaminho ao time S&amp;SD Philips."},
     {t:"chips",list:mainChips()}
   ]);
 }
@@ -1050,6 +1105,8 @@ function interpret(raw){
   if(t.indexOf("ajuda")!==-1 || t.indexOf("o que voce faz")!==-1 || t.indexOf("como funciona")!==-1){ intentHelp(); return; }
   if(t.indexOf("excel")!==-1 || t.indexOf("exportar")!==-1 || t.indexOf("planilha")!==-1){ intentExport(); return; }
   if(t.indexOf("carteira")!==-1 || t.indexOf("minhas ordens")!==-1 || t.indexOf("todas as ordens")!==-1 || t.indexOf("todos os pedidos")!==-1){ intentCarteira(); return; }
+  if(t.indexOf("debook")!==-1 || t.indexOf("de-book")!==-1 || t.indexOf("limpeza")!==-1){ intentDebooking(); return; }
+  if(t.indexOf("fatur")!==-1 && (t.indexOf("valor")!==-1 || t.indexOf("quanto")!==-1 || t.indexOf("total")!==-1 || t.indexOf("mes")!==-1 || t.indexOf("montante")!==-1)){ intentFaturadoMes(t.indexOf("valor")!==-1 || t.indexOf("quanto")!==-1 || t.indexOf("montante")!==-1); return; }
   if(t.indexOf("empenho")!==-1){ intentEmpenhos(); return; }
   if(t.indexOf("pagament")!==-1 || t.indexOf("pgto")!==-1){ intentPagamentos(); return; }
   if(t.indexOf("entreg")!==-1){ intentEntregas(); return; }
