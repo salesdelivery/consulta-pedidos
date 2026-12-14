@@ -269,6 +269,13 @@ button.ghost2:hover{border-color:var(--blue);color:var(--blue);}
 var JSON_URL = "https://salesdelivery.github.io/consulta-pedidos/carteira.json";        // ← link do carteira.json (o mesmo de hoje)
 var NF_PDF_BASE = "nf/";  // pasta dos PDFs de NF no repositório (nf/54977.pdf)
 var DHL_URL = "https://mysctrackandtrace.dhl.com/";
+// Time S&SD: acesso às carteiras de TODOS os representantes (não aparecem no painel de perfis)
+var TEAM_HASHES = {
+"MARIA BEATRIZ":"b2b2f104d32c638903e151a9b20d6e27b41d8c0c84cf8458738f83ca2f1dd744",
+"GABRIEL OKUYAMA":"d2572ef3561449939bbcfb2fa6ed0fa21b00a2362b271e73280d8f97ee2c02a7",
+"WILLIAM SOUSA":"8b2085f74dfa9c78a23b7d573c23d27d6d0b0e50c82a9b13138b193325be3814",
+"EDER FARIAS":"341892d480c261f5fc53c92b7a88cf2c50d1aecaf1765d4d3b4f19e89a86b18f"
+};
 var ADMIN_HASH = "341892d480c261f5fc53c92b7a88cf2c50d1aecaf1765d4d3b4f19e89a86b18f"; // senha do perfil administrador
 var MATERIAIS_NACIONAIS = {"795190":1,"795208":1,"795210":1,"795218":1};
 // =====================================================================
@@ -440,9 +447,67 @@ function tipoNegocio(g){ return isPublico(g.publico) ? "Público" : "Privado"; }
 function isRecognized(row){ return norm(row[C.status]).indexOf("recognized")!==-1; }
 function digitsOf(v){ return String(v===null||v===undefined?"":v).replace(/\D/g,""); }
 
+// textos conforme o escopo (representante, um representante em foco, ou todas)
+function cap(x){ return x.charAt(0).toUpperCase()+x.slice(1); }
+function scopeNa(){ if(loggedRep!=="*") return " na sua carteira"; return repFocus ? " na carteira "+esc(repFocus) : " nas carteiras de todos os representantes"; }
+function scopeDa(){ if(loggedRep!=="*") return " da sua carteira"; return repFocus ? " da carteira "+esc(repFocus) : " das carteiras"; }
+function scopeSua(){ if(loggedRep!=="*") return "sua carteira"; return repFocus ? "a carteira "+esc(repFocus) : "o conjunto das carteiras"; }
+function refreshHeadSub(){
+  if(loggedRep!=="*") return;
+  $("headSub").textContent = (teamUser?"Time S&SD · ":"")+(repFocus?"Carteira "+repFocus:"Todas as carteiras")+" · base de "+baseDateStr;
+}
+// representante citado no texto (time S&SD / visão geral)
+function findRepInText(raw){
+  var t = normUser(raw), best = null;
+  (window._repList||[]).forEach(function(rp){
+    var k = normUser(rp);
+    if(k.length>=3 && t.indexOf(k)!==-1 && (!best || k.length>normUser(best).length)) best = rp;
+  });
+  return best;
+}
+function repSummaryHtml(){
+  var open = openGroups(), now = new Date();
+  var entregasMes = open.filter(function(g){ return sameMonth(g.prevEntrega, now) || sameMonth(g.entregaReal, now); }).length;
+  var pendentes = open.filter(function(g){ return norm(derivedPgto(g))==="pendente"; }).length;
+  var estoqueOk = open.filter(function(g){ return derivedEstoque(g)==="Disponível"; }).length;
+  var risco = open.filter(isRiscoDebooking).length;
+  var html = "<strong>"+open.length+" "+(open.length===1?"ordem aberta":"ordens abertas")+"</strong>";
+  var extras = [];
+  if(entregasMes) extras.push("<strong>"+entregasMes+"</strong> com entrega prevista neste mês");
+  if(estoqueOk) extras.push("<strong>"+estoqueOk+"</strong> já disponíve"+(estoqueOk===1?"l":"is")+" em estoque");
+  if(pendentes) extras.push("<strong>"+pendentes+"</strong> com pagamento pendente");
+  if(risco) extras.push("<strong>"+risco+"</strong> com risco de debooking");
+  if(extras.length) html += ", sendo "+extras.join(", ");
+  return html;
+}
+function intentRep(rp){
+  repFocus = rp; refreshHeadSub();
+  var groups = openGroups();
+  var parts = [{t:"msg",html:"Abri a carteira <strong>"+esc(rp)+"</strong>: "+repSummaryHtml()+"."+(groups.length?" Toque em uma ordem para ver os detalhes:":"")+"<br><br>As próximas perguntas valem para essa carteira, até você pedir outra ou <em>todas as carteiras</em>."}];
+  if(groups.length) parts.push({t:"card",html:listRowsHtml(groups.slice(0,15), function(g){ var s2=statusInfo(g); return '<span class="pill '+s2.cls+'" style="font-size:0.62rem;">'+s2.label+'</span>'; })});
+  parts.push({t:"chips",list:mainChips()});
+  sophia(parts);
+}
+function intentTodas(){
+  repFocus = null; refreshHeadSub();
+  sophia([{t:"msg",html:"Voltei para a visão de <strong>todas as carteiras</strong>: "+repSummaryHtml()+"."},{t:"chips",list:mainChips()}]);
+}
+function askRep(){
+  awaiting = "rep";
+  var reps = window._repList||[];
+  sophia([{t:"msg",html:"De qual representante? Digite o nome ou toque em uma das opções:"},
+    {t:"chips",list:reps.map(function(rp){ return {label:rp, action:function(){ intentRep(rp); }}; })}]);
+}
+
 // linhas da carteira do representante logado
+var repFocus = null;   // time S&SD: representante em foco (null = todas as carteiras)
+var teamUser = null;   // nome do usuário do time logado
 function myRows(){ 
-  if(persona==="cliente" || loggedRep==="*") return DATA.slice();
+  if(persona==="cliente") return DATA.slice();
+  if(loggedRep==="*"){
+    if(!repFocus) return DATA.slice();
+    return DATA.filter(function(r){ return normalizeRep(r[C.am])===repFocus; });
+  }
   return DATA.filter(function(r){ return normalizeRep(r[C.am])===loggedRep; });
 }
 function openGroups(){
@@ -467,7 +532,7 @@ function groupByOPP(rows){
         z4:it[C.z4], billing:it[C.billing], pgto:it[C.pgto], pareto:it[C.pareto],
         coment:it[C.coment], empenho:it[C.empenho], publico:it[C.publico],
         estoque:it[C.estoque], entregaReal:it[C.entregaReal], transpStatus:it[C.transpStatus],
-        transportadora:it[C.transportadora], statusSSD:it[C.statusSSD], pareto2:it[C.pareto2],
+        transportadora:it[C.transportadora], statusSSD:it[C.statusSSD], pareto2:it[C.pareto2], am:normalizeRep(it[C.am]),
         itemCount:0, recogCount:0, materials:[], nfs:[]
       };
       order.push(opp);
@@ -553,9 +618,22 @@ function isRiscoDebooking(g){
   return t.indexOf("debooking")!==-1 || t.indexOf("limpeza")!==-1;
 }
 // Planejamento: faturada → Faturado
+var MESES_NOME = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
 function derivedPareto(g){
   if(isFaturadoTotal(g)) return "Faturado";
+  if(isRiscoDebooking(g)) return g.pareto || g.pareto2 || "Risco Debooking";
+  var de = toDate(g.prevEntrega);
+  if(de) return "Carteira - "+MESES_NOME[de.getMonth()]; // há data de entrega → mês da entrega
   return g.pareto || "";
+}
+// Prazo contratual: faturada depois do prazo → mostra só "Faturado" (não expõe atraso)
+function prazoTxt(g){
+  if(isFaturadoGroup(g)){
+    var pz = toDate(g.prazo);
+    var fat = toDate(g.billing) || (g.nfs && g.nfs.length ? toDate(g.nfs[0].emissao) : null);
+    if(!pz || !fat || fat > pz) return "Faturado";
+  }
+  return fmtDate(g.prazo);
 }
 function statusInfo(g){
   if(isFaturadoParcial(g)) return {cls:"pill-warn", label:"Faturado Parcial"};
@@ -650,7 +728,7 @@ function orderCardHtml(g){
   var pgtoTxt = derivedPgto(g);
   var pgtoColor = norm(pgtoTxt)==="aprovado" ? "color:#0F8A5F;font-weight:700;" : (norm(pgtoTxt)==="pendente" ? "color:#C77700;font-weight:700;" : "");
   h += '<div class="f"><span class="k">Pagamento</span><span class="'+(pgtoTxt?"v":"v dim")+'" style="'+pgtoColor+'">'+(pgtoTxt?esc(pgtoTxt):"—")+'</span></div>';
-  h += fieldHtml("Prazo Contratual", fmtDate(g.prazo));
+  h += fieldHtml("Prazo Contratual", prazoTxt(g));
   h += fieldHtml("Previsão de Entrega", fmtDate(g.prevEntrega));
   h += fieldHtml("Tipo de Negócio", tipoNegocio(g));
   if(isPublico(g.publico)){
@@ -720,7 +798,7 @@ function listRowsHtml(groups, rightFn){
   var h = '<div>';
   groups.forEach(function(g){
     var right = rightFn ? rightFn(g) : "";
-    h += '<button class="lrow" data-opp="'+esc(g.opp)+'"><span class="a"><span class="t1">OPP '+esc(g.opp)+'</span><span class="t2">'+esc(g.customer||"")+' · '+esc((g.materials[0]&&g.materials[0].desc)||"")+'</span></span><span class="b">'+right+'</span></button>';
+    h += '<button class="lrow" data-opp="'+esc(g.opp)+'"><span class="a"><span class="t1">OPP '+esc(g.opp)+'</span><span class="t2">'+esc(g.customer||"")+' · '+esc((g.materials[0]&&g.materials[0].desc)||"")+((loggedRep==="*"&&!repFocus&&g.am)?' · <b>'+esc(g.am)+'</b>':'')+'</span></span><span class="b">'+right+'</span></button>';
   });
   h += '</div>';
   return h;
@@ -742,14 +820,19 @@ document.addEventListener("click", function(e){
 
 // ════════════════ Intenções ════════════════
 function mainChips(){
-  return [
-    {label:"Minha carteira", action:intentCarteira},
+  var base = [
+    {label:(loggedRep==="*" ? (repFocus?"Carteira "+repFocus:"Todas as ordens abertas") : "Minha carteira"), action:intentCarteira},
     {label:"Status de uma OPP", action:function(){ awaiting="opp"; sophia([{t:"msg",html:"Claro! Me diga o número da OPP que você quer consultar."}]); }},
     {label:"Pedidos de um cliente", action:function(){ awaiting="cliente"; sophia([{t:"msg",html:"Me diga o nome (ou parte do nome) do cliente."}]); }},
     {label:"Entregas do mês", action:intentEntregas},
     {label:"Pagamentos pendentes", action:intentPagamentos},
     {label:"Empenhos", action:intentEmpenhos}
   ];
+  if(loggedRep==="*"){
+    base.unshift({label:"Carteira de um representante", action:askRep});
+    if(repFocus) base.splice(1,0,{label:"Todas as carteiras", action:intentTodas});
+  }
+  return base;
 }
 function moreChips(){
   return [
@@ -775,6 +858,12 @@ function greet(){
   var estoqueOk = open.filter(function(g){ return derivedEstoque(g)==="Disponível"; }).length;
   var hora = new Date().getHours();
   var sauda = hora<12 ? "Bom dia" : (hora<18 ? "Boa tarde" : "Boa noite");
+  if(loggedRep==="*"){
+    var hi = sauda+(teamUser?", <strong>"+esc(teamUser.split(" ")[0].charAt(0)+teamUser.split(" ")[0].slice(1).toLowerCase())+"</strong>":"")+"! Você tem acesso às carteiras de <strong>todos os representantes</strong> ("+(window._repList||[]).length+").<br><br>";
+    hi += "No total, são "+repSummaryHtml()+".<br><br>Pergunte, por exemplo, <em>\"carteira da POLLIMED\"</em> ou <em>\"pagamentos pendentes da 4MEDIC\"</em>.";
+    sophia([{t:"msg",html:hi},{t:"chips",list:mainChips()}]);
+    return;
+  }
   var html = sauda+"! Você está na carteira <strong>"+esc(loggedRep)+"</strong>.<br><br>";
   html += "Hoje ela tem <strong>"+open.length+" "+(open.length===1?"ordem aberta":"ordens abertas")+"</strong>";
   var extras = [];
@@ -788,7 +877,7 @@ function greet(){
 
 function intentOPP(q){
   var dq = digitsOf(q);
-  var mine = myRows();
+  var mine = (loggedRep==="*") ? DATA.slice() : myRows(); // time S&SD: busca a OPP em todas as carteiras
   var matches = mine.filter(function(r){
     var po = digitsOf(r[C.opp]);
     if(persona==="cliente") return po && dq && po===dq; // cliente: somente o número completo
@@ -797,7 +886,7 @@ function intentOPP(q){
   if(!matches.length){
     var nf404 = persona==="cliente"
       ? "Não encontrei nenhum pedido com o número <strong>"+esc(q)+"</strong>. Confira o número completo enviado por e-mail de <strong>salesdeliveryfastflow@philips.com</strong>."
-      : "Não encontrei nenhuma ordem com a OPP <strong>"+esc(q)+"</strong> na sua carteira. Confere o número? Se a ordem for de outra carteira, ela não aparece aqui.";
+      : "Não encontrei nenhuma ordem com a OPP <strong>"+esc(q)+"</strong>"+scopeNa()+". Confere o número? Se a ordem for de outra carteira, ela não aparece aqui.";
     sophia([{t:"msg",html:nf404},{t:"chips",list:mainChips()}]);
     return;
   }
@@ -855,7 +944,7 @@ function intentCliente(qRaw){
   if(!scored.length){
     var cli404 = persona==="cliente"
       ? "Não encontrei nenhum pedido com esse nome. Tente outra parte do nome — ou me diga o número do pedido (OPP), enviado por e-mail de <strong>salesdeliveryfastflow@philips.com</strong>."
-      : "Não encontrei nenhum cliente com esse nome na sua carteira. Tente outra parte do nome — ou toque em uma opção:";
+      : "Não encontrei nenhum cliente com esse nome"+scopeNa()+". Tente outra parte do nome — ou toque em uma opção:";
     sophia([
       {t:"msg",html:cli404},
       {t:"chips",list:mainChips()}
@@ -877,7 +966,7 @@ function intentCliente(qRaw){
   var fat = groups.length - abertas.length;
   var html = "O <strong>"+esc(cname)+"</strong> tem <strong>"+abertas.length+" "+(abertas.length===1?"pedido em aberto":"pedidos em aberto")+"</strong>";
   if(fat) html += " e "+fat+" já faturado"+(fat>1?"s":"");
-  html += (persona==="cliente"?"":" na sua carteira")+(groups.length?". Toque para ver os detalhes:":".");
+  html += (persona==="cliente"?"":""+scopeNa()+"")+(groups.length?". Toque para ver os detalhes:":".");
   sophia([
     {t:"msg",html:html},
     {t:"card",html:listRowsHtml(groups.slice(0,12), function(g){ var s=statusInfo(g); return '<span class="pill '+s.cls+'" style="font-size:0.62rem;">'+s.label+'</span>'; })},
@@ -888,12 +977,12 @@ function intentCliente(qRaw){
 function intentCarteira(){
   var groups = openGroups();
   if(!groups.length){
-    sophia([{t:"msg",html:"Sua carteira não tem ordens em aberto no momento."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:cap(scopeSua())+" não tem ordens em aberto no momento."},{t:"chips",list:mainChips()}]);
     return;
   }
   var shown = groups.slice(0,15);
   var parts = [
-    {t:"msg",html:"Sua carteira tem <strong>"+groups.length+" "+(groups.length===1?"ordem aberta":"ordens abertas")+"</strong>"+(groups.length>15?" — mostrando as 15 primeiras. Para a lista completa, exporte para Excel.":". Toque em uma para ver os detalhes:")},
+    {t:"msg",html:cap(scopeSua())+" tem <strong>"+groups.length+" "+(groups.length===1?"ordem aberta":"ordens abertas")+"</strong>"+(groups.length>15?" — mostrando as 15 primeiras. Para a lista completa, exporte para Excel.":". Toque em uma para ver os detalhes:")},
     {t:"card",html:listRowsHtml(shown, function(g){ var s=statusInfo(g); return '<span class="pill '+s.cls+'" style="font-size:0.62rem;">'+s.label+'</span>'; })},
     {t:"chips",list:[{label:"Exportar carteira (Excel)",action:intentExport}].concat(mainChips().slice(1,4))}
   ];
@@ -905,7 +994,7 @@ function intentEntregas(){
   var groups = openGroups();
   var doMes = groups.filter(function(g){ return sameMonth(g.prevEntrega, now) || sameMonth(g.entregaReal, now); });
   if(!doMes.length){
-    sophia([{t:"msg",html:"Não há entregas previstas para este mês na sua carteira. Assim que o faturamento acontecer, o prazo é de 10 a 15 dias após o faturamento."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:"Não há entregas previstas para este mês"+scopeNa()+". Assim que o faturamento acontecer, o prazo é de 10 a 15 dias após o faturamento."},{t:"chips",list:mainChips()}]);
     return;
   }
   sophia([
@@ -922,11 +1011,11 @@ function intentPagamentos(){
   var groups = openGroups();
   var pend = groups.filter(function(g){ return norm(derivedPgto(g))==="pendente"; });
   if(!pend.length){
-    sophia([{t:"msg",html:"Boa notícia: não há ordens com pagamento pendente na sua carteira."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:"Boa notícia: não há ordens com pagamento pendente"+scopeNa()+"."},{t:"chips",list:mainChips()}]);
     return;
   }
   var comEstoque = pend.filter(function(g){ return derivedEstoque(g)==="Disponível"; }).length;
-  var html = "Encontrei <strong>"+pend.length+" "+(pend.length===1?"ordem":"ordens")+" com pagamento pendente</strong> na sua carteira.";
+  var html = "Encontrei <strong>"+pend.length+" "+(pend.length===1?"ordem":"ordens")+" com pagamento pendente</strong>"+scopeNa()+".";
   if(comEstoque) html += " "+(comEstoque===1?"Uma delas já está":comEstoque+" delas já estão")+" disponíve"+(comEstoque===1?"l":"is")+" em estoque — vale agilizar com o cliente:";
   sophia([
     {t:"msg",html:html},
@@ -940,7 +1029,7 @@ function intentPagamentos(){
 function intentEmpenhos(){
   var groups = openGroups().filter(function(g){ return isPublico(g.publico); });
   if(!groups.length){
-    sophia([{t:"msg",html:"Sua carteira não tem pedidos públicos em aberto no momento."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:cap(scopeSua())+" não tem pedidos públicos em aberto no momento."},{t:"chips",list:mainChips()}]);
     return;
   }
   var now = new Date();
@@ -967,7 +1056,7 @@ function intentEmpenhos(){
 function intentEstoque(){
   var groups = openGroups().filter(function(g){ return derivedEstoque(g)==="Disponível"; });
   if(!groups.length){
-    sophia([{t:"msg",html:"Nenhuma ordem da sua carteira está com o equipamento disponível em estoque neste momento. Te aviso assim que a base registrar a entrada!"},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:"Nenhuma ordem"+scopeDa()+" está com o equipamento disponível em estoque neste momento. Te aviso assim que a base registrar a entrada!"},{t:"chips",list:mainChips()}]);
     return;
   }
   sophia([
@@ -983,7 +1072,7 @@ function intentEstoque(){
 function intentFaturadas(){
   var groups = groupByOPP(myRows()).filter(function(g){ return isFaturadoGroup(g); });
   if(!groups.length){
-    sophia([{t:"msg",html:"Não encontrei ordens faturadas recentes na sua carteira."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:"Não encontrei ordens faturadas recentes"+scopeNa()+"."},{t:"chips",list:mainChips()}]);
     return;
   }
   groups.sort(function(a,b){ 
@@ -991,7 +1080,7 @@ function intentFaturadas(){
     return da - db2;
   });
   sophia([
-    {t:"msg",html:"Estas são as ordens <strong>faturadas</strong> da sua carteira (mais recentes primeiro). Toque para ver NF e rastreamento:"},
+    {t:"msg",html:"Estas são as ordens <strong>faturadas</strong>"+scopeDa()+" (mais recentes primeiro). Toque para ver NF e rastreamento:"},
     {t:"card",html:listRowsHtml(groups.slice(0,12), function(g){
       var nfTxt = g.nfs.length ? 'NF '+esc(g.nfs[0].nf) : '';
       if(isFaturadoParcial(g)) return '<span style="color:#C77700;">Parcial'+(nfTxt?' · '+nfTxt:'')+'</span>';
@@ -1004,7 +1093,7 @@ function intentFaturadas(){
 function intentDebooking(){
   var groups = openGroups().filter(isRiscoDebooking);
   if(!groups.length){
-    sophia([{t:"msg",html:"Boa notícia: nenhuma ordem da sua carteira está com <strong>risco de debooking</strong> no planejamento."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:"Boa notícia: nenhuma ordem"+scopeDa()+" está com <strong>risco de debooking</strong> no planejamento."},{t:"chips",list:mainChips()}]);
     return;
   }
   sophia([
@@ -1029,13 +1118,13 @@ function intentFaturadoMes(pediuValor){
   var mesTxt = meses[now.getMonth()]+"/"+now.getFullYear();
   var rows = myRows().filter(function(r){ return rowBilledThisMonth(r, now); });
   if(!rows.length){
-    sophia([{t:"msg",html:"Ainda não há faturamento registrado na sua carteira em <strong>"+mesTxt+"</strong>."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:"Ainda não há faturamento registrado"+scopeNa()+" em <strong>"+mesTxt+"</strong>."},{t:"chips",list:mainChips()}]);
     return;
   }
   var groups = groupByOPP(rows);
   groups.sort(function(a,b){ return (toDate(b.billing)||0)-(toDate(a.billing)||0); });
   sophia([
-    {t:"msg",html:"Em <strong>"+mesTxt+"</strong>, sua carteira teve <strong>"+groups.length+" "+(groups.length===1?"ordem faturada":"ordens faturadas")+"</strong>."+(pediuValor===true?" Valores financeiros não ficam disponíveis aqui — para isso, fale com o time S&amp;SD.":"")+" Toque para ver NF e itens:"},
+    {t:"msg",html:"Em <strong>"+mesTxt+"</strong>, "+scopeSua()+" teve <strong>"+groups.length+" "+(groups.length===1?"ordem faturada":"ordens faturadas")+"</strong>."+(pediuValor===true?" Valores financeiros não ficam disponíveis aqui — para isso, fale com o time S&amp;SD.":"")+" Toque para ver NF e itens:"},
     {t:"card",html:listRowsHtml(groups.slice(0,15), function(g){
       var nfTxt = g.nfs.length ? 'NF '+esc(g.nfs[0].nf) : (fmtDate(g.billing)||'Faturado');
       return '<span style="color:#0F8A5F;">'+nfTxt+'</span>';
@@ -1047,16 +1136,17 @@ function intentFaturadoMes(pediuValor){
 function intentExport(){
   var rows = myOpenRows();
   if(!rows.length){
-    sophia([{t:"msg",html:"Sua carteira não tem ordens em aberto para exportar."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:cap(scopeSua())+" não tem ordens em aberto para exportar."},{t:"chips",list:mainChips()}]);
     return;
   }
   var cols = [
     {k:C.opp,l:"OPP"},{k:C.customer,l:"Cliente"},{k:C.mat,l:"Material"},{k:C.desc,l:"Descrição"},
     {k:C.qty,l:"Qtd"},{k:C.pgto,l:"Status Pagamento",f:function(r){ return (r[C.pgto]&&String(r[C.pgto]).trim())?r[C.pgto]:"Pendente"; }},{k:C.estoque,l:"Estoque"},
     {k:C.prazo,l:"Prazo Contratual",d:1},{k:C.publico,l:"Tipo de Negócio",f:function(r){ return isPublico(r[C.publico])?"Público":"Privado"; }},{k:C.empenho,l:"Data do Empenho",d:1},
-    {k:C.pareto,l:"Planejamento"},{k:C.coment,l:"Informações Relevantes"},
+    {k:C.pareto,l:"Planejamento",f:function(r){ return derivedPareto(groupByOPP([r])[0]); }},{k:C.coment,l:"Informações Relevantes"},
     {k:C.nf,l:"NF"},{k:C.transpStatus,l:"Status Transporte"},{k:C.entregaReal,l:"Entrega Real",d:1}
   ];
+  if(loggedRep==="*") cols.unshift({k:C.am,l:"Representante",f:function(r){ return normalizeRep(r[C.am]); }});
   var aoa = [cols.map(function(c){ return c.l; })];
   rows.forEach(function(r){
     aoa.push(cols.map(function(c){
@@ -1069,9 +1159,9 @@ function intentExport(){
     var ws = XLSX.utils.aoa_to_sheet(aoa);
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Carteira");
-    var fname = "Carteira_"+(loggedRep==="*"?"TODAS":loggedRep).replace(/[^A-Za-z0-9]/g,"_")+"_"+new Date().toISOString().split("T")[0]+".xlsx";
+    var fname = "Carteira_"+(loggedRep==="*"?(repFocus||"TODAS"):loggedRep).replace(/[^A-Za-z0-9]/g,"_")+"_"+new Date().toISOString().split("T")[0]+".xlsx";
     XLSX.writeFile(wb, fname);
-    sophia([{t:"msg",html:"Prontinho! Baixei a sua carteira completa em Excel ("+rows.length+" itens). Confere na pasta de downloads."},{t:"chips",list:mainChips()}]);
+    sophia([{t:"msg",html:"Prontinho! Baixei a carteira completa em Excel ("+rows.length+" itens). Confere na pasta de downloads."},{t:"chips",list:mainChips()}]);
   }catch(e){
     sophia([{t:"msg",html:"Não consegui gerar o Excel agora. Tente novamente em instantes."},{t:"chips",list:mainChips()}]);
   }
@@ -1090,6 +1180,7 @@ function interpret(raw){
   if(!t) return;
   if(awaiting === "opp"){ awaiting = null; var dq0 = digitsOf(raw); if(dq0.length>=4){ intentOPP(dq0); } else { intentOPP(raw); } return; }
   if(awaiting === "cliente"){ awaiting = null; intentCliente(raw); return; }
+  if(awaiting === "rep"){ awaiting = null; var rpA = findRepInText(raw); if(rpA){ intentRep(rpA); } else { sophia([{t:"msg",html:"Não encontrei esse representante. Confira o nome ou toque em uma das opções."}]); askRep(); } return; }
   if(persona==="cliente"){
     var dqc = (t.match(/\d{5,}/) || [null])[0];
     if(dqc){ intentOPP(dqc); return; }
@@ -1098,6 +1189,15 @@ function interpret(raw){
     // cliente não pesquisa por nome: pede o número da OPP
     sophia([{t:"msg",html:"Para sua segurança, a consulta é feita apenas pelo <strong>número do pedido (OPP)</strong>. Você encontra esse número no e-mail enviado por <strong>salesdeliveryfastflow@philips.com</strong>."}]);
     return;
+  }
+  if(loggedRep==="*"){
+    if(t.indexOf("todas as carteiras")!==-1 || t.indexOf("todos os representantes")!==-1 || t.indexOf("visao geral")!==-1){ intentTodas(); return; }
+    var rpT = findRepInText(raw);
+    if(rpT){
+      var temOutra = /pagament|pgto|entreg|debook|limpeza|fatur|estoque|disponive|empenho|excel|exportar|planilha/.test(t);
+      if(!temOutra){ intentRep(rpT); return; }
+      repFocus = rpT; refreshHeadSub(); // foca no representante e segue para a pergunta
+    } else if(t.indexOf("representante")!==-1 && t.indexOf("carteira")!==-1){ askRep(); return; }
   }
   var dq = (t.match(/\d{5,}/) || [null])[0];
   if(dq){ intentOPP(dq); return; }
@@ -1163,12 +1263,13 @@ function populateReps(){
 function enterChat(rep, asPersona){
   persona = asPersona;
   loggedRep = rep;
+  repFocus = null;
   $("screen-login").style.display = "none";
   $("screen-admin").style.display = "none";
   $("screen-chat").style.display = "flex";
   var sub;
   if(persona==="cliente") sub = "Atendimento ao cliente · base de "+baseDateStr;
-  else if(rep==="*") sub = "Todas as carteiras · base de "+baseDateStr;
+  else if(rep==="*") sub = (teamUser?"Time S&SD · ":"")+"Todas as carteiras · base de "+baseDateStr;
   else sub = "Carteira "+rep+" · base de "+baseDateStr;
   $("headSub").textContent = sub;
   chatInput.placeholder = persona==="cliente" ? "Digite o número do pedido (OPP)..." : "Pergunte por OPP ou cliente...";
@@ -1185,6 +1286,8 @@ function resolveUser(typed){
   var n = normUser(typed);
   if(!n) return null;
   if(n==="administrador" || n==="admin") return "__ADMIN__";
+  var tk = Object.keys(TEAM_HASHES);
+  for(var j=0;j<tk.length;j++){ if(normUser(tk[j])===n) return "__TEAM__:"+tk[j]; }
   var keys = Object.keys(PWD_HASHES);
   for(var i=0;i<keys.length;i++){ if(normUser(keys[i])===n) return keys[i]; }
   return null;
@@ -1198,6 +1301,12 @@ function tryLogin(){
   sha256(pwd).then(function(hash){
     if(rep==="__ADMIN__"){
       if(hash===ADMIN_HASH){ $("pwdInput").value=""; openAdmin(); }
+      else { loginFail(); }
+      return;
+    }
+    if(rep && rep.indexOf("__TEAM__:")===0){
+      var tn = rep.slice(9);
+      if(hash===TEAM_HASHES[tn]){ $("pwdInput").value=""; teamUser = tn; enterChat("*","rep"); }
       else { loginFail(); }
       return;
     }
@@ -1215,7 +1324,7 @@ function loginFail(){
   $("pwdInput").focus();
 }
 function logout(){
-  loggedRep = null; persona = null; awaiting = null;
+  loggedRep = null; persona = null; awaiting = null; repFocus = null; teamUser = null;
   msgs.innerHTML = "";
   $("screen-chat").style.display = "none";
   $("screen-admin").style.display = "none";
